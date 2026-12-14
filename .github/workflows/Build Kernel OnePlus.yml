@@ -776,7 +776,38 @@ jobs:
           source $REJ_CHECKER
           check_rejects .
 
-      - name: Verify SUSFS SELinux Hiding Source
+      - name: Repair SUSFS Exec Include
+        if: ${{ github.event.inputs.SUSFS_META != '-1' }}
+        run: |
+          set -euo pipefail
+          EXEC="$GITHUB_WORKSPACE/kernel_workspace/kernel_platform/common/fs/exec.c"
+          if [ -f "$EXEC.rej" ]; then
+            grep -Fq '+#include <linux/susfs_def.h>' "$EXEC.rej"
+            test "$(grep -c '^@@ ' "$EXEC.rej")" -eq 1
+            if grep -Fq '#include <linux/susfs_def.h>' "$EXEC"; then
+              echo "Unexpected exec.c reject although susfs_def.h is already included"
+              exit 1
+            fi
+            grep -Fq '#include <linux/uaccess.h>' "$EXEC"
+            python3 - "$EXEC" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          anchor = "#include <linux/uaccess.h>"
+          block = "#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif\n"
+          if source.count(anchor) != 1:
+              raise SystemExit("Expected exactly one fs/exec.c uaccess include anchor")
+          path.write_text(source.replace(anchor, block + anchor, 1))
+          PY
+            rm "$EXEC.rej"
+            echo "Ported the single rejected SUSFS exec include hunk."
+          fi
+          grep -Fq '#include <linux/susfs_def.h>' "$EXEC"
+          grep -Fq 'susfs_is_current_proc_no_su' "$EXEC"
+
+      - name: Verify SUSFS Source Integration
         if: ${{ github.event.inputs.SUSFS_META != '-1' }}
         run: |
           set -euo pipefail
@@ -788,7 +819,12 @@ jobs:
           grep -Fq 'int susfs_security_context_to_sid_force' "$COMMON/security/selinux/ss/services.c"
           grep -Fq 'ksu_selinux_hide_running' "$COMMON/security/selinux/hooks.c"
           grep -Fq '#include "selinux_hide_susfs.c"' "$KSU_DIR/kernel/feature/selinux_hide/selinux_hide.c"
-          echo "Verified: SUSFS Netlink inode_setxattr validation path is present."
+          if find "$COMMON" -name '*.rej' -print -quit | grep -q .; then
+            echo "Unresolved kernel patch rejects remain:"
+            find "$COMMON" -name '*.rej' -print
+            exit 1
+          fi
+          echo "Verified: SUSFS Netlink inode_setxattr validation path is present; no patch rejects remain."
 
       # OGKI转换GKI，无需修改 dtbo 开机
       - name: Apply Convert HMBIRD_OGKI to HMBIRD_GKI
